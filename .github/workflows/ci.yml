@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: flowboard
+          POSTGRES_PASSWORD: flowboard
+          POSTGRES_DB: flowboard_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U flowboard"
+          --health-interval 2s --health-timeout 3s --health-retries 20
+    env:
+      FLOWBOARD_TEST_DATABASE_URL: postgres://flowboard:flowboard@localhost:5432/flowboard_test
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build and start the stack
+        run: docker compose up -d --build --wait
+      - name: Smoke test through nginx
+        run: |
+          curl -sf localhost:8080/api/health
+          curl -sf localhost:8080/ | grep -q '<div id="root">'
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/api/auth/login \
+            -H 'content-type: application/json' -d '{"email":"ada@demo.dev","password":"demo1234"}')
+          test "$code" = 200
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs
+      - run: docker compose down -v
