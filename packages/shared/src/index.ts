@@ -2,23 +2,28 @@
 // API contract and the real-time event protocol are checked at compile time
 // on both sides.
 import { z } from "zod";
+import { COVERS, LABELS, REACTIONS, THEMES, type Theme, type Cover } from "./constants.js";
+
+export * from "./constants.js";
 
 // ------------------------------------------------------------------ entities
 
 export type Role = "owner" | "editor" | "viewer";
-export const ROLES = ["owner", "editor", "viewer"] as const;
 
 export interface User {
   id: string;
   email: string;
   name: string;
   color: string;
+  guest: boolean; // joined through an invite link with just a name
 }
 
 export interface BoardSummary {
   id: string;
   title: string;
   description: string;
+  theme: Theme;
+  emoji: string;
   role: Role;
   cardCount: number;
   members: User[];
@@ -49,6 +54,8 @@ export interface Card {
   dueDate: string | null; // YYYY-MM-DD
   version: number; // incremented on every change; newer versions win on the client
   commentCount: number;
+  cover: Cover | null;
+  reactions: Reaction[];
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -71,18 +78,37 @@ export interface Activity {
   createdAt: string;
 }
 
+export interface Reaction {
+  emoji: string;
+  userIds: string[];
+}
+
+export interface Invite {
+  token: string;
+  role: "editor" | "viewer";
+  createdAt: string;
+}
+
+export interface InvitePreview {
+  board: { id: string; title: string; emoji: string; theme: Theme };
+  role: "editor" | "viewer";
+  invitedBy: string;
+  memberCount: number;
+}
+
 export interface Board {
   id: string;
   title: string;
   description: string;
+  theme: Theme;
+  emoji: string;
   role: Role;
   members: Member[];
   columns: Column[];
   cards: Card[];
 }
 
-export const LABELS = ["bug", "feature", "design", "research", "urgent", "chore"] as const;
-export type Label = (typeof LABELS)[number];
+const emoji = z.string().min(1).max(16);
 
 // ------------------------------------------------------------------ inputs
 
@@ -106,11 +132,15 @@ export const createBoardInput = z.object({
   title,
   description: z.string().max(1000).default(""),
   template: z.enum(["empty", "kanban", "sprint"]).default("kanban"),
+  theme: z.enum(THEMES).default("aurora"),
+  emoji: emoji.default("📋"),
 });
 
 export const updateBoardInput = z.object({
   title: title.optional(),
   description: z.string().max(1000).optional(),
+  theme: z.enum(THEMES).optional(),
+  emoji: emoji.optional(),
 });
 
 export const createColumnInput = z.object({
@@ -141,6 +171,7 @@ export const updateCardInput = z.object({
   labels: z.array(z.enum(LABELS)).max(6).optional(),
   assigneeId: z.uuid().nullable().optional(),
   dueDate: z.iso.date().nullable().optional(),
+  cover: z.enum(COVERS).nullable().optional(),
   // Optimistic concurrency: if given, the update fails with 409 when the card changed meanwhile.
   expectedVersion: z.number().int().optional(),
 });
@@ -154,6 +185,12 @@ export const moveCardInput = z.object({
 export const createCommentInput = z.object({
   body: z.string().trim().min(1).max(2000),
 });
+
+export const reactionInput = z.object({ emoji: z.enum(REACTIONS) });
+
+export const guestInput = z.object({ name: z.string().trim().min(1).max(40) });
+
+export const createInviteInput = z.object({ role: z.enum(["editor", "viewer"]).default("editor") });
 
 export const addMemberInput = z.object({
   email: z.email().transform((e) => e.toLowerCase()),
@@ -171,13 +208,18 @@ export type MoveCardInput = z.input<typeof moveCardInput>;
 
 // -------------------------------------------------------- real-time protocol
 
+export type CursorUser = Pick<User, "id" | "name" | "color">;
+
 export interface PresenceUser extends User {
   editingCardId: string | null;
 }
 
 /** Events the server pushes to every client viewing a board. */
 export type BoardEvent =
-  | { type: "board.updated"; board: { id: string; title: string; description: string } }
+  | {
+      type: "board.updated";
+      board: { id: string; title: string; description: string; theme: Theme; emoji: string };
+    }
   | { type: "board.deleted"; boardId: string }
   | { type: "column.upserted"; column: Column }
   | { type: "column.deleted"; columnId: string }
@@ -188,6 +230,9 @@ export type BoardEvent =
   | { type: "member.removed"; userId: string }
   | { type: "activity"; activity: Activity }
   | { type: "presence"; users: PresenceUser[] }
+  // Ephemeral: relayed to everyone else on the board, never stored.
+  | { type: "cursor"; user: CursorUser; x: number | null; y: number | null }
+  | { type: "burst"; user: CursorUser; emoji: string }
   | { type: "resync" }; // state may be stale: refetch the board
 
 export interface ServerEnvelope {
@@ -198,4 +243,9 @@ export interface ServerEnvelope {
 }
 
 /** Messages a client sends over the socket. */
-export type ClientMessage = { type: "editing"; cardId: string | null } | { type: "ping" };
+export type ClientMessage =
+  | { type: "editing"; cardId: string | null }
+  | { type: "ping" }
+  // Position in board coordinates (null = pointer left the board).
+  | { type: "cursor"; x: number | null; y: number | null }
+  | { type: "burst"; emoji: string };

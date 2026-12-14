@@ -1,7 +1,17 @@
 // Drizzle table definitions. They mirror migrations/*.sql, which are the
 // source of truth for the database schema.
 import { sql } from "drizzle-orm";
-import { bigserial, date, integer, pgTable, primaryKey, text, timestamp, uuid } from "drizzle-orm/pg-core";
+import {
+  bigserial,
+  boolean,
+  date,
+  integer,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uuid,
+} from "drizzle-orm/pg-core";
 
 const createdAt = () => timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow();
 
@@ -11,6 +21,7 @@ export const users = pgTable("users", {
   name: text("name").notNull(),
   color: text("color").notNull(),
   passwordHash: text("password_hash").notNull(),
+  guest: boolean("guest").notNull().default(false),
   createdAt: createdAt(),
 });
 
@@ -18,6 +29,8 @@ export const boards = pgTable("boards", {
   id: uuid("id").primaryKey().defaultRandom(),
   title: text("title").notNull(),
   description: text("description").notNull().default(""),
+  theme: text("theme").notNull().default("aurora"),
+  emoji: text("emoji").notNull().default("📋"),
   ownerId: uuid("owner_id")
     .notNull()
     .references(() => users.id),
@@ -68,6 +81,7 @@ export const cards = pgTable("cards", {
     .default(sql`'{}'`),
   assigneeId: uuid("assignee_id").references(() => users.id),
   dueDate: date("due_date", { mode: "string" }),
+  cover: text("cover"),
   version: integer("version").notNull().default(1),
   createdBy: uuid("created_by")
     .notNull()
@@ -99,4 +113,32 @@ export const activity = pgTable("activity", {
   type: text("type").notNull(),
   summary: text("summary").notNull(),
   createdAt: createdAt(),
+});
+
+export const cardReactions = pgTable(
+  "card_reactions",
+  {
+    cardId: uuid("card_id")
+      .notNull()
+      .references(() => cards.id),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id),
+    emoji: text("emoji").notNull(),
+    createdAt: createdAt(),
+  },
+  (t) => [primaryKey({ columns: [t.cardId, t.userId, t.emoji] })],
+);
+
+export const boardInvites = pgTable("board_invites", {
+  token: text("token").primaryKey(),
+  boardId: uuid("board_id")
+    .notNull()
+    .references(() => boards.id),
+  role: text("role", { enum: ["editor", "viewer"] }).notNull(),
+  createdBy: uuid("created_by")
+    .notNull()
+    .references(() => users.id),
+  createdAt: createdAt(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true, mode: "date" }),
 });

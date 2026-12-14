@@ -13,6 +13,7 @@ import { loadUser, requireRole, type Ctx } from "./model.js";
 import { authRoutes } from "./routes/auth.js";
 import { boardRoutes } from "./routes/boards.js";
 import { cardRoutes } from "./routes/cards.js";
+import { socialRoutes } from "./routes/social.js";
 
 const liveQuery = z.object({ clientId: z.string().min(1).max(64) });
 
@@ -44,6 +45,7 @@ export async function buildApp(cfg: Config, opts: FastifyServerOptions = {}) {
   authRoutes(app, ctx);
   boardRoutes(app, ctx);
   cardRoutes(app, ctx);
+  socialRoutes(app, ctx);
 
   // Live updates for one board. Authentication and the membership check run
   // before the upgrade, so unauthorized clients get a plain HTTP error.

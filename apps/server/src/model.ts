@@ -2,7 +2,17 @@
 // activity log and event publishing.
 import { and, asc, desc, eq, gt, lt, ne, sql } from "drizzle-orm";
 import { generateKeyBetween } from "fractional-indexing";
-import type { Activity, BoardEvent, Card, Column, Member, Role, User } from "@flowboard/shared";
+import type {
+  Activity,
+  BoardEvent,
+  Card,
+  Column,
+  Cover,
+  Member,
+  Reaction,
+  Role,
+  User,
+} from "@flowboard/shared";
 import type { DbOrTx, Db } from "./db/index.js";
 import { activity, boardMembers, cards, columns, users } from "./db/schema.js";
 import type { EventBus } from "./realtime/bus.js";
@@ -46,7 +56,13 @@ export async function requireRole(db: DbOrTx, boardId: string, userId: string, m
 
 const iso = (d: Date | string) => (d instanceof Date ? d.toISOString() : new Date(d).toISOString());
 
-export const userFields = { id: users.id, email: users.email, name: users.name, color: users.color };
+export const userFields = {
+  id: users.id,
+  email: users.email,
+  name: users.name,
+  color: users.color,
+  guest: users.guest,
+};
 
 export async function loadUser(db: DbOrTx, id: string): Promise<User> {
   const [u] = await db.select(userFields).from(users).where(eq(users.id, id));
@@ -82,10 +98,26 @@ const cardFields = {
   commentCount: sql<number>`(select count(*)::int from comments c where c.card_id = "cards"."id")`.mapWith(
     Number,
   ),
+  cover: cards.cover,
+  // Grouped per emoji, in the order each emoji was first used.
+  reactions: sql<Reaction[]>`(
+    select coalesce(json_agg(json_build_object('emoji', t.emoji, 'userIds', t.ids) order by t.first), '[]'::json)
+    from (
+      select r.emoji, array_agg(r.user_id order by r.created_at) as ids, min(r.created_at) as first
+      from card_reactions r where r.card_id = "cards"."id" group by r.emoji
+    ) t)`,
 };
 
-type CardRow = { createdAt: Date; updatedAt: Date } & Omit<Card, "createdAt" | "updatedAt">;
-const toCard = (r: CardRow): Card => ({ ...r, createdAt: iso(r.createdAt), updatedAt: iso(r.updatedAt) });
+type CardRow = { createdAt: Date; updatedAt: Date; cover: string | null } & Omit<
+  Card,
+  "createdAt" | "updatedAt" | "cover"
+>;
+const toCard = (r: CardRow): Card => ({
+  ...r,
+  cover: r.cover as Cover | null,
+  createdAt: iso(r.createdAt),
+  updatedAt: iso(r.updatedAt),
+});
 
 export async function loadCards(db: DbOrTx, boardId: string): Promise<Card[]> {
   const rows = await db

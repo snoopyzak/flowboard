@@ -20,12 +20,14 @@ export async function startApp(instanceId = "test") {
 }
 
 export async function resetDb(t: TestApp) {
-  await t.pool.query("TRUNCATE users, boards, board_members, columns, cards, comments, activity CASCADE");
+  await t.pool.query(
+    "TRUNCATE users, boards, board_members, columns, cards, comments, activity, card_reactions, board_invites CASCADE",
+  );
 }
 
 export interface Session {
   cookie: string;
-  user: { id: string; email: string; name: string };
+  user: { id: string; email: string; name: string; color: string; guest: boolean };
 }
 
 let ipCounter = 1;

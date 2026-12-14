@@ -1,7 +1,13 @@
 // WebSocket rooms (one per board), event fan-out and presence.
 import type { WebSocket } from "ws";
 import type { FastifyBaseLogger } from "fastify";
-import type { ClientMessage, PresenceUser, ServerEnvelope, User } from "@flowboard/shared";
+import {
+  REACTIONS,
+  type ClientMessage,
+  type PresenceUser,
+  type ServerEnvelope,
+  type User,
+} from "@flowboard/shared";
 import type { BusMessage, EventBus } from "./bus.js";
 
 interface Connection {
@@ -11,6 +17,8 @@ interface Connection {
   clientId: string;
   editingCardId: string | null;
   alive: boolean;
+  lastCursor: number;
+  lastBurst: number;
 }
 
 interface RemotePresence {
@@ -20,6 +28,10 @@ interface RemotePresence {
 
 const HEARTBEAT_MS = 15_000;
 const REMOTE_PRESENCE_TTL_MS = 40_000;
+// Per-connection rate limits for ephemeral messages.
+const CURSOR_INTERVAL_MS = 40;
+const BURST_INTERVAL_MS = 250;
+const MAX_COORD = 100_000;
 
 export class Hub {
   private rooms = new Map<string, Set<Connection>>();
@@ -55,7 +67,16 @@ export class Hub {
   }
 
   join(socket: WebSocket, user: User, boardId: string, clientId: string) {
-    const conn: Connection = { socket, user, boardId, clientId, editingCardId: null, alive: true };
+    const conn: Connection = {
+      socket,
+      user,
+      boardId,
+      clientId,
+      editingCardId: null,
+      alive: true,
+      lastCursor: 0,
+      lastBurst: 0,
+    };
     let room = this.rooms.get(boardId);
     if (!room) this.rooms.set(boardId, (room = new Set()));
     room.add(conn);
@@ -64,6 +85,7 @@ export class Hub {
     socket.on("message", (data) => this.onClientMessage(conn, data.toString()));
     socket.on("close", () => {
       room.delete(conn);
+      this.relay(conn, { type: "cursor", user: this.cursorUser(conn), x: null, y: null });
       if (room.size === 0) this.rooms.delete(boardId);
       void this.presenceChanged(boardId);
     });
@@ -83,9 +105,50 @@ export class Hub {
         conn.editingCardId = cardId;
         void this.presenceChanged(conn.boardId);
       }
+    } else if (msg.type === "cursor") {
+      const now = Date.now();
+      if (now - conn.lastCursor < CURSOR_INTERVAL_MS) return;
+      conn.lastCursor = now;
+      const coord = (v: unknown) =>
+        typeof v === "number" && Number.isFinite(v)
+          ? Math.max(-MAX_COORD, Math.min(MAX_COORD, Math.round(v)))
+          : null;
+      const x = coord(msg.x);
+      const y = coord(msg.y);
+      this.relay(conn, {
+        type: "cursor",
+        user: this.cursorUser(conn),
+        x: y === null ? null : x,
+        y: x === null ? null : y,
+      });
+    } else if (msg.type === "burst") {
+      const now = Date.now();
+      if (now - conn.lastBurst < BURST_INTERVAL_MS) return;
+      if (!(REACTIONS as readonly string[]).includes(msg.emoji)) return;
+      conn.lastBurst = now;
+      this.relay(conn, { type: "burst", user: this.cursorUser(conn), emoji: msg.emoji });
     } else if (msg.type === "ping") {
       conn.socket.send(JSON.stringify({ type: "pong" }));
     }
+  }
+
+  private cursorUser(c: Connection) {
+    return { id: c.user.id, name: c.user.name, color: c.user.color };
+  }
+
+  /** Sends an ephemeral event to everyone else on the board, on every instance. */
+  private relay(from: Connection, event: Extract<ServerEnvelope["event"], { type: "cursor" | "burst" }>) {
+    const env: ServerEnvelope = {
+      boardId: from.boardId,
+      actorId: from.user.id,
+      clientId: from.clientId,
+      event,
+    };
+    const data = JSON.stringify(env);
+    for (const c of this.rooms.get(from.boardId) ?? []) {
+      if (c !== from && c.socket.readyState === c.socket.OPEN) c.socket.send(data);
+    }
+    this.bus.publish({ kind: "ephemeral", instanceId: this.instanceId, envelope: env }).catch(() => {});
   }
 
   /** Closes the sockets a user has open on a board (after losing access). */
@@ -102,6 +165,10 @@ export class Hub {
       if (!boards) this.remote.set(msg.boardId, (boards = new Map()));
       boards.set(msg.instanceId, { users: msg.users, at: Date.now() });
       this.broadcastPresence(msg.boardId);
+      return;
+    }
+    if (msg.kind === "ephemeral") {
+      if (msg.instanceId !== this.instanceId) this.send(msg.envelope.boardId, msg.envelope);
       return;
     }
     const env = msg.envelope;

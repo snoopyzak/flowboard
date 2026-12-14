@@ -13,6 +13,7 @@ import {
   updateMemberInput,
   type Board,
   type BoardSummary,
+  type Theme,
 } from "@flowboard/shared";
 import { boardMembers, boards, cards, columns, users } from "../db/schema.js";
 import { HttpError, idParam, notFound, parse } from "../http.js";
@@ -56,6 +57,8 @@ export function boardRoutes(app: FastifyInstance, ctx: Ctx) {
         id: boards.id,
         title: boards.title,
         description: boards.description,
+        theme: boards.theme,
+        emoji: boards.emoji,
         role: boardMembers.role,
         updatedAt: boards.updatedAt,
         cardCount: sql<number>`(select count(*)::int from cards c where c.board_id = "boards"."id")`.mapWith(
@@ -76,6 +79,7 @@ export function boardRoutes(app: FastifyInstance, ctx: Ctx) {
       : [];
     const result: BoardSummary[] = rows.map((r) => ({
       ...r,
+      theme: r.theme as Theme,
       updatedAt: iso(r.updatedAt),
       members: members.filter((m) => m.boardId === r.id).map(({ boardId: _, ...u }) => u),
     }));
@@ -88,7 +92,13 @@ export function boardRoutes(app: FastifyInstance, ctx: Ctx) {
     const id = await ctx.db.transaction(async (tx) => {
       const [board] = await tx
         .insert(boards)
-        .values({ title: input.title, description: input.description, ownerId: userId })
+        .values({
+          title: input.title,
+          description: input.description,
+          theme: input.theme,
+          emoji: input.emoji,
+          ownerId: userId,
+        })
         .returning({ id: boards.id });
       await tx.insert(boardMembers).values({ boardId: board!.id, userId, role: "owner" });
       const titles = TEMPLATES[input.template] ?? [];
@@ -118,10 +128,17 @@ export function boardRoutes(app: FastifyInstance, ctx: Ctx) {
       .update(boards)
       .set({ ...input, updatedAt: new Date() })
       .where(eq(boards.id, id))
-      .returning({ id: boards.id, title: boards.title, description: boards.description });
-    await emit(ctx, id, actor, { type: "board.updated", board: b! });
+      .returning({
+        id: boards.id,
+        title: boards.title,
+        description: boards.description,
+        theme: boards.theme,
+        emoji: boards.emoji,
+      });
+    const board = { ...b!, theme: b!.theme as Theme };
+    await emit(ctx, id, actor, { type: "board.updated", board });
     if (input.title) await logActivity(ctx, id, actor, "board.renamed", `renamed the board to “${b!.title}”`);
-    return { board: b };
+    return { board };
   });
 
   app.delete("/api/boards/:id", async (req, reply) => {
@@ -290,7 +307,13 @@ export function boardRoutes(app: FastifyInstance, ctx: Ctx) {
 export async function loadBoard(ctx: Ctx, boardId: string, userId: string): Promise<Board> {
   const role = await requireRole(ctx.db, boardId, userId, "viewer");
   const [b] = await ctx.db
-    .select({ id: boards.id, title: boards.title, description: boards.description })
+    .select({
+      id: boards.id,
+      title: boards.title,
+      description: boards.description,
+      theme: boards.theme,
+      emoji: boards.emoji,
+    })
     .from(boards)
     .where(eq(boards.id, boardId));
   if (!b) throw notFound("Board not found");
@@ -299,5 +322,5 @@ export async function loadBoard(ctx: Ctx, boardId: string, userId: string): Prom
     loadColumns(ctx.db, boardId),
     loadCards(ctx.db, boardId),
   ]);
-  return { ...b, role, members, columns: cols, cards: cardList };
+  return { ...b, theme: b.theme as Theme, role, members, columns: cols, cards: cardList };
 }

@@ -14,7 +14,9 @@ const MAX_PAYLOAD = 7900;
 
 export type BusMessage =
   | { kind: "event"; envelope: ServerEnvelope }
-  | { kind: "presence"; instanceId: string; boardId: string; users: PresenceUser[] };
+  | { kind: "presence"; instanceId: string; boardId: string; users: PresenceUser[] }
+  // Cursors and emoji bursts: delivered live, never stored.
+  | { kind: "ephemeral"; instanceId: string; envelope: ServerEnvelope };
 
 export class EventBus {
   private client: pg.Client | null = null;
@@ -82,7 +84,7 @@ export class EventBus {
   async publish(msg: BusMessage) {
     let payload = JSON.stringify(msg);
     if (Buffer.byteLength(payload) > MAX_PAYLOAD) {
-      if (msg.kind !== "event") return;
+      if (msg.kind !== "event") return; // presence and cursors are small; drop rather than resync
       // Too big to inline: clients will refetch the board instead.
       payload = JSON.stringify({
         kind: "event",
