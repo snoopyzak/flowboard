@@ -1,14 +1,22 @@
 # Flowboard
 
-**Real-time collaborative Kanban boards.** Several people can work on the same board at once and see each other's changes live: cards moving, edits, comments, and who is looking at which card. Conflicting edits are detected rather than silently overwritten.
+**Plan anything with your people, live.** Flowboard is a shared board that everyone edits at the same time. You see your friends' cursors moving, cards sliding into place as someone drags them, emoji reactions flying across the screen, and confetti when a task lands in "Done". Share a board with a link (or a QR code) and your friends can join with just a name, no sign-up needed.
 
-TypeScript end to end: **React 19 + Vite + Tailwind CSS 4** in the browser, **Fastify 5 + WebSockets + Drizzle ORM** on the server, and **PostgreSQL** for storage and for fanning out events between server instances.
+Use it for a road trip, a move, a group project or a sprint. It's built in TypeScript end to end: **React 19, Vite and Tailwind CSS 4** in the browser, **Fastify 5, WebSockets and Drizzle ORM** on the server, and **PostgreSQL** for storage and for fanning out events between server instances.
 
-![Board view](docs/board.png)
+![A board with a friend's live cursor and emoji reactions](docs/board.png)
 
-| Conflicting edits are caught               | Live activity feed                   |
-| ------------------------------------------ | ------------------------------------ |
-| ![Edit conflict dialog](docs/conflict.png) | ![Activity panel](docs/activity.png) |
+| Share with a link or QR code    | Friends join with just a name |
+| ------------------------------- | ----------------------------- |
+| ![Share dialog](docs/share.png) | ![Join page](docs/join.png)   |
+
+| Dark mode                                  | Confetti when something's done         |
+| ------------------------------------------ | -------------------------------------- |
+| ![Board in dark mode](docs/board-dark.png) | ![Confetti on Done](docs/confetti.png) |
+
+| Card details: covers, reactions, labels | Your boards, each with its own theme |
+| --------------------------------------- | ------------------------------------ |
+| ![Card dialog](docs/card.png)           | ![Boards dashboard](docs/boards.png) |
 
 ## Try it
 
@@ -16,19 +24,36 @@ TypeScript end to end: **React 19 + Vite + Tailwind CSS 4** in the browser, **Fa
 docker compose up --build
 ```
 
-Open http://localhost:8080 and click one of the demo accounts (`ada@demo.dev`, `grace@demo.dev`, `linus@demo.dev`, password `demo1234`). To see it sync, open a second browser window (or a private window), sign in as another user, and open the same board.
+Open http://localhost:8080 and click **Try the live demo**. To see it sync, open a private window, sign in as another demo user (`grace@demo.dev`, password `demo1234`), and open the same board. Or click **Share** and open the invite link in the private window to join as a guest.
 
 Compose starts PostgreSQL, a one-off job that runs migrations and seeds demo data, **two API replicas**, and nginx, which serves the app and load-balances across the replicas. The two windows will usually end up on different replicas, and they still see each other's changes.
 
 ## Features
 
-- **Boards, lists, and cards** with drag and drop. Cards have labels, assignees, due dates, descriptions, and comments.
-- **Live updates** over WebSockets. Every change appears for everyone on the board within milliseconds, and reconnecting clients catch up automatically.
-- **Presence.** See who is online and which card each person has open ("Grace is editing").
+**Together, live**
+
+- **Live cursors.** See everyone's pointer, with their name, as they move around the board.
+- **Presence.** See who is online and which card each person has open ("Grace is here").
+- **Instant updates** over WebSockets. Every change appears for everyone within milliseconds, and clients that reconnect catch up automatically.
+- **Emoji bursts.** Press 1–8 (or use the dock) and the emoji floats up on everyone's screen.
+
+**Sharing**
+
+- **Invite links and QR codes.** Choose "can edit" or "can view", copy the link, or show the QR code to a phone. Links can be reset at any time.
+- **Guest accounts.** Someone opening an invite link only types a name. Existing members are never downgraded by a link.
+- **Roles.** Owner, editor and viewer, enforced on the server. Viewers can still react to cards.
+
+**Looks and feel**
+
+- **Seven board themes** (Aurora, Sunset, Ocean, Forest, Candy, Midnight, Paper), an emoji icon per board, and a **dark mode** that follows your system.
+- **Card covers, labels, reactions,** due dates (overdue ones turn red), assignees and comments.
+- **Confetti** when a card lands in a list called "Done", "Complete" or "Shipped", for you and for everyone watching.
+- **Smooth drag and drop** for cards and lists, with optimistic updates.
+
+**Getting things done**
+
 - **Conflict detection.** If two people edit the same text at once, the second save is refused and that person chooses whose version to keep.
-- **Optimistic UI.** Moves and edits show up instantly. The server's answer then confirms or corrects them.
-- **Roles.** Owner (manages members), editor, and viewer (read-only), enforced on the server.
-- **WIP limits** per list, an **activity log**, and **filters** by text, label, or "assigned to me".
+- **Work-in-progress limits** per list, an **activity log**, and **filters** by text, label or "assigned to me".
 - **Templates** for new boards (Kanban, Sprint, Blank).
 
 ## Architecture
@@ -68,6 +93,14 @@ NOTIFY payloads are capped at 8 KB. Larger events are replaced by a `resync` eve
 
 The `realtime.test.ts` suite starts two app instances on one database and checks that a change made through one reaches a client connected to the other.
 
+### Cursors and emoji without touching the database
+
+Cursor positions and emoji bursts are **ephemeral**. They go over the same WebSocket and the same `NOTIFY` channel as other events, but nothing is stored. Each connection is rate-limited on the server (one cursor update per 40 ms, one burst per 250 ms), coordinates are clamped, and bursts must be one of the eight allowed emoji. Cursors are sent in board coordinates (including scroll), so they line up on screens of different sizes, and they disappear when a user leaves or goes idle.
+
+### Invite links and guests
+
+An invite link is a random 144-bit token tied to a board and a role. Each board has at most one active link per role, enforced by a partial unique index (`WHERE revoked_at IS NULL`), so concurrent "create link" clicks can't produce two. Opening a link shows a public preview (board name, emoji, who invited you) and nothing else. Joining with just a name creates a guest account with an unusable random password, which lives as long as its session cookie. Accepting a link never changes the role of someone who is already a member.
+
 ### Ordering with fractional indexes
 
 Cards and lists have a `position` string. Positions sort lexicographically, and a new position can always be generated between any two others (`a0`, `a0V`, `a1`, ...). Moving a card therefore updates **one row**, not every card below it. The client sends the ids of the new neighbours, not a numeric index. The server re-reads those neighbours inside a transaction that holds a lock on the target list, so:
@@ -101,23 +134,28 @@ Concurrent edits to _different_ fields of a card merge without bothering anyone.
 
 All endpoints are under `/api` and take and return JSON. Mutations accept an optional `x-client-id` header so a tab can recognize its own events.
 
-| Method                  | Path                                            |                                               |
-| ----------------------- | ----------------------------------------------- | --------------------------------------------- |
-| `POST`                  | `/auth/register`, `/auth/login`, `/auth/logout` | sessions                                      |
-| `GET`                   | `/auth/me`                                      | current user                                  |
-| `GET` `POST`            | `/boards`                                       | list / create (with template)                 |
-| `GET` `PATCH` `DELETE`  | `/boards/:id`                                   | full board / rename / delete (owner)          |
-| `GET`                   | `/boards/:id/activity`                          | latest 50 entries                             |
-| `POST`                  | `/boards/:id/columns`                           | add a list                                    |
-| `PATCH` `DELETE`        | `/columns/:id`                                  | rename, WIP limit / delete                    |
-| `POST`                  | `/columns/:id/move`                             | `{ beforeId, afterId }`                       |
-| `POST`                  | `/boards/:id/cards`                             | add a card                                    |
-| `PATCH` `DELETE`        | `/cards/:id`                                    | update (optional `expectedVersion`) / delete  |
-| `POST`                  | `/cards/:id/move`                               | `{ columnId, beforeId, afterId }`             |
-| `GET` `POST`            | `/cards/:id/comments`                           | comments                                      |
-| `POST` `PATCH` `DELETE` | `/boards/:id/members[/:userId]`                 | invite by email, change role, remove or leave |
-| `GET` (WebSocket)       | `/boards/:id/live?clientId=`                    | event stream for one board                    |
-| `GET`                   | `/health`                                       | liveness, instance id, open sockets           |
+| Method                  | Path                                            |                                              |
+| ----------------------- | ----------------------------------------------- | -------------------------------------------- |
+| `POST`                  | `/auth/register`, `/auth/login`, `/auth/logout` | sessions                                     |
+| `GET`                   | `/auth/me`                                      | current user                                 |
+| `GET` `POST`            | `/boards`                                       | list / create (with template)                |
+| `GET` `PATCH` `DELETE`  | `/boards/:id`                                   | full board / rename / delete (owner)         |
+| `GET`                   | `/boards/:id/activity`                          | latest 50 entries                            |
+| `POST`                  | `/boards/:id/columns`                           | add a list                                   |
+| `PATCH` `DELETE`        | `/columns/:id`                                  | rename, WIP limit / delete                   |
+| `POST`                  | `/columns/:id/move`                             | `{ beforeId, afterId }`                      |
+| `POST`                  | `/boards/:id/cards`                             | add a card                                   |
+| `PATCH` `DELETE`        | `/cards/:id`                                    | update (optional `expectedVersion`) / delete |
+| `POST`                  | `/cards/:id/move`                               | `{ columnId, beforeId, afterId }`            |
+| `GET` `POST`            | `/cards/:id/comments`                           | comments                                     |
+| `POST` `PATCH` `DELETE` | `/boards/:id/members[/:userId]`                 | add by email, change role, remove or leave   |
+| `POST`                  | `/cards/:id/reactions`                          | toggle an emoji reaction                     |
+| `GET` `POST` `DELETE`   | `/boards/:id/invites[/:token]`                  | invite links (owner)                         |
+| `GET`                   | `/invites/:token`                               | public preview of an invite                  |
+| `POST`                  | `/invites/:token/accept`                        | join the board                               |
+| `POST`                  | `/auth/guest`                                   | create a guest account from a name           |
+| `GET` (WebSocket)       | `/boards/:id/live?clientId=`                    | event stream for one board                   |
+| `GET`                   | `/health`                                       | liveness, instance id, open sockets          |
 
 ## Development
 
@@ -142,11 +180,11 @@ The Vite dev server proxies `/api` (including WebSockets) to the API.
 | `npm run build`     | bundles the server (tsup) and the app (Vite)                  |
 | `npm run format`    | Prettier                                                      |
 
-Server tests run against the database in `FLOWBOARD_TEST_DATABASE_URL` (default `postgres://flowboard:flowboard@localhost:5432/flowboard_test`). They cover auth, permissions, ordering, conflicts, WIP limits, and the real-time path across two instances. CI runs everything on every push, then builds the Docker stack and smoke-tests it through nginx.
+Server tests run against the database in `FLOWBOARD_TEST_DATABASE_URL` (default `postgres://flowboard:flowboard@localhost:5432/flowboard_test`). They cover auth, permissions, ordering, conflicts, WIP limits, invite links, guests, reactions, and the real-time path (events, presence, cursors) across two instances. CI runs everything on every push, then builds the Docker stack and smoke-tests it through nginx.
 
 ## Possible next steps
 
-- Email invitations for people who don't have an account yet
+- Turning a guest account into a full account
 - Undo for moves and deletes
 - Rich text descriptions and file attachments
 - Archiving cards instead of deleting them
