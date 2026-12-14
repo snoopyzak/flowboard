@@ -6,12 +6,12 @@ import { relativeTime } from "../lib/format";
 
 export function ActivityPanel({ activity, onClose }: { activity: Activity[] | null; onClose: () => void }) {
   return (
-    <aside className="flex w-80 shrink-0 flex-col border-l border-slate-200 bg-white">
-      <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
-        <h2 className="text-sm font-semibold">Activity</h2>
+    <aside className="animate-fade flex w-80 shrink-0 flex-col border-l border-white/40 bg-white/75 backdrop-blur-xl dark:border-white/10 dark:bg-slate-950/70">
+      <div className="flex items-center justify-between border-b border-slate-900/5 px-4 py-3 dark:border-white/10">
+        <h2 className="font-display text-sm font-semibold">Activity</h2>
         <button
           onClick={onClose}
-          className="rounded p-1 text-slate-400 hover:bg-slate-100"
+          className="rounded-md p-1 text-slate-400 hover:bg-slate-900/5 dark:hover:bg-white/10"
           aria-label="Close activity"
         >
           <X size={16} />
@@ -30,8 +30,9 @@ export function ActivityPanel({ activity, onClose }: { activity: Activity[] | nu
               <li key={a.id} className="flex gap-2.5 text-sm">
                 <Avatar user={a.actor} size="xs" />
                 <div className="min-w-0">
-                  <p className="text-slate-700">
-                    <span className="font-semibold">{a.actor.name}</span> {a.summary}
+                  <p className="text-slate-700 dark:text-slate-300">
+                    <span className="font-semibold text-slate-900 dark:text-white">{a.actor.name}</span>{" "}
+                    {a.summary}
                   </p>
                   <p className="text-xs text-slate-400">{relativeTime(a.createdAt)}</p>
                 </div>

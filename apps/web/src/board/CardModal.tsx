@@ -1,6 +1,17 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { CalendarDays, Tag, Trash2, UserRound, AlertTriangle, MessageSquare } from "lucide-react";
-import { LABELS, type Card, type Comment, type Label, type UpdateCardInput } from "@flowboard/shared";
+import {
+  AlertTriangle,
+  Ban,
+  CalendarDays,
+  MessageSquare,
+  Palette,
+  Tag,
+  Trash2,
+  UserRound,
+} from "lucide-react";
+import { COVERS, LABELS, REACTIONS } from "@flowboard/shared/constants";
+import type { Card, Comment, Label, UpdateCardInput } from "@flowboard/shared";
+import { COVER_STYLES } from "../lib/themes";
 import { ApiError, api, errorMessage } from "../lib/api";
 import { LABEL_STYLES, relativeTime } from "../lib/format";
 import { Modal } from "../components/Modal";
@@ -104,9 +115,10 @@ export function CardModal({ card, onClose }: { card: Card; onClose: () => void }
     <Modal
       wide
       onClose={onClose}
+      header={card.cover ? <div className={`h-16 ${COVER_STYLES[card.cover]}`} /> : undefined}
       title={
         <div>
-          <p className="mb-1 text-xs font-medium text-slate-400">in {column?.title}</p>
+          <p className="mb-1 font-sans text-xs font-medium text-slate-400">in {column?.title}</p>
           <textarea
             value={title}
             readOnly={!canEdit}
@@ -123,26 +135,26 @@ export function CardModal({ card, onClose }: { card: Card; onClose: () => void }
                 e.currentTarget.blur();
               }
             }}
-            className="field-sizing-content w-full resize-none rounded-md px-1 -mx-1 text-lg font-semibold outline-none focus:bg-slate-50 focus:ring-2 focus:ring-indigo-100"
+            className="field-sizing-content -mx-1.5 w-full resize-none rounded-lg bg-transparent px-1.5 text-xl font-bold outline-none focus:bg-slate-50 focus:ring-2 focus:ring-indigo-500/20 dark:focus:bg-slate-800"
           />
         </div>
       }
     >
       {editors.length > 0 && (
-        <div className="mb-4 flex items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-600">
+        <div className="mb-4 flex items-center gap-2 rounded-xl bg-slate-50 px-3 py-2 text-sm text-slate-600 dark:bg-slate-800 dark:text-slate-300">
           {editors.map((e) => (
             <Avatar key={e.id} user={e} size="xs" />
           ))}
           {editors.map((e) => e.name.split(" ")[0]).join(", ")} {editors.length === 1 ? "is" : "are"} also
-          viewing this card
+          looking at this card
         </div>
       )}
       {conflict && (
-        <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
-          <p className="flex items-center gap-2 font-medium">
+        <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+          <p className="flex items-center gap-2 font-semibold">
             <AlertTriangle size={16} /> Someone else changed the {conflict} while you were editing.
           </p>
-          <p className="mt-1 text-amber-800">
+          <p className="mt-1 opacity-90">
             Their version: <span className="font-medium">“{(card[conflict] || "empty").slice(0, 140)}”</span>
           </p>
           <div className="mt-2 flex gap-2">
@@ -158,9 +170,10 @@ export function CardModal({ card, onClose }: { card: Card; onClose: () => void }
           </div>
         </div>
       )}
-      <div className="grid gap-6 md:grid-cols-[1fr_200px]">
+      <div className="grid gap-7 md:grid-cols-[1fr_210px]">
         <div className="min-w-0">
-          <h4 className="mb-2 text-sm font-semibold text-slate-700">Description</h4>
+          <ReactionBar card={card} />
+          <h4 className="mt-5 mb-2 text-sm font-semibold">Description</h4>
           <textarea
             value={description}
             readOnly={!canEdit}
@@ -172,7 +185,7 @@ export function CardModal({ card, onClose }: { card: Card; onClose: () => void }
               setDescription(e.target.value);
             }}
             onBlur={() => canEdit && saveText("description", description)}
-            className="w-full resize-y rounded-lg border border-slate-200 p-3 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+            className="w-full resize-y rounded-xl border border-slate-200 bg-white p-3 text-sm leading-relaxed outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10 dark:border-slate-700 dark:bg-slate-950"
           />
           <Comments card={card} onComment={onComment} canEdit={canEdit} />
         </div>
@@ -182,7 +195,7 @@ export function CardModal({ card, onClose }: { card: Card; onClose: () => void }
               disabled={!canEdit}
               value={card.assigneeId ?? ""}
               onChange={(e) => patch({ assigneeId: e.target.value || null })}
-              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm"
+              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-800"
             >
               <option value="">Unassigned</option>
               {board.members
@@ -200,7 +213,7 @@ export function CardModal({ card, onClose }: { card: Card; onClose: () => void }
               disabled={!canEdit}
               value={card.dueDate ?? ""}
               onChange={(e) => patch({ dueDate: e.target.value || null })}
-              className="w-full rounded-lg border border-slate-200 px-2 py-1.5 text-sm"
+              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-800 dark:[color-scheme:dark]"
             />
           </Field>
           <Field icon={<Tag size={14} />} label="Labels">
@@ -215,10 +228,10 @@ export function CardModal({ card, onClose }: { card: Card; onClose: () => void }
                       const current = card.labels as Label[];
                       void patch({ labels: on ? current.filter((x) => x !== l) : [...current, l] });
                     }}
-                    className={`rounded px-2 py-0.5 text-xs font-semibold uppercase tracking-wide transition ${
+                    className={`rounded-md px-2 py-0.5 text-[11px] font-bold tracking-wide uppercase transition ${
                       on
                         ? LABEL_STYLES[l]
-                        : "bg-white text-slate-400 ring-1 ring-slate-200 hover:text-slate-600"
+                        : "bg-white text-slate-400 ring-1 ring-slate-200 hover:text-slate-600 dark:bg-transparent dark:ring-slate-700 dark:hover:text-slate-300"
                     }`}
                   >
                     {l}
@@ -227,17 +240,71 @@ export function CardModal({ card, onClose }: { card: Card; onClose: () => void }
               })}
             </div>
           </Field>
+          <Field icon={<Palette size={14} />} label="Cover">
+            <div className="grid grid-cols-5 gap-1.5">
+              <button
+                disabled={!canEdit}
+                onClick={() => patch({ cover: null })}
+                title="No cover"
+                className={`flex h-7 items-center justify-center rounded-md text-slate-400 ring-1 ring-slate-200 dark:ring-slate-700 ${
+                  card.cover === null ? "ring-2 ring-indigo-500" : ""
+                }`}
+              >
+                <Ban size={13} />
+              </button>
+              {COVERS.map((c) => (
+                <button
+                  key={c}
+                  disabled={!canEdit}
+                  onClick={() => patch({ cover: c })}
+                  title={c}
+                  aria-label={`${c} cover`}
+                  className={`h-7 rounded-md ${COVER_STYLES[c]} transition hover:scale-105 ${
+                    card.cover === c ? "ring-2 ring-indigo-500 ring-offset-2 dark:ring-offset-slate-900" : ""
+                  }`}
+                />
+              ))}
+            </div>
+          </Field>
           {canEdit && (
             <Button variant="danger" onClick={remove} className="w-full justify-start">
               <Trash2 size={14} /> Delete card
             </Button>
           )}
           <p className="text-xs text-slate-400">
-            Updated {relativeTime(card.updatedAt)} · v{card.version}
+            Updated {relativeTime(card.updatedAt)} · version {card.version}
           </p>
         </aside>
       </div>
     </Modal>
+  );
+}
+
+function ReactionBar({ card }: { card: Card }) {
+  const { me, toggleReaction } = useBoard();
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {REACTIONS.map((emoji) => {
+        const r = card.reactions.find((x) => x.emoji === emoji);
+        const mine = r?.userIds.includes(me.id);
+        return (
+          <button
+            key={emoji}
+            onClick={() => toggleReaction(card, emoji)}
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-sm transition hover:scale-110 active:scale-95 ${
+              mine
+                ? "bg-indigo-100 ring-1 ring-indigo-300 dark:bg-indigo-500/25 dark:ring-indigo-400/40"
+                : r
+                  ? "bg-slate-100 dark:bg-slate-800"
+                  : "opacity-50 grayscale-[40%] hover:opacity-100 hover:grayscale-0"
+            }`}
+          >
+            {emoji}
+            {r && <span className="text-xs font-semibold tabular-nums">{r.userIds.length}</span>}
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
@@ -252,7 +319,7 @@ function Field({
 }) {
   return (
     <div>
-      <p className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
+      <p className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold tracking-wide text-slate-500 uppercase dark:text-slate-400">
         {icon}
         {label}
       </p>
@@ -302,7 +369,7 @@ function Comments({
 
   return (
     <div className="mt-6">
-      <h4 className="mb-3 flex items-center gap-1.5 text-sm font-semibold text-slate-700">
+      <h4 className="mb-3 flex items-center gap-1.5 text-sm font-semibold">
         <MessageSquare size={14} /> Comments
       </h4>
       {canEdit && (
@@ -316,7 +383,7 @@ function Comments({
             onKeyDown={(e) => {
               if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.form?.requestSubmit();
             }}
-            className="w-full resize-none rounded-lg border border-slate-200 p-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100"
+            className="w-full resize-none rounded-xl border border-slate-200 bg-white p-2.5 text-sm outline-none focus:border-indigo-400 focus:ring-4 focus:ring-indigo-500/10 dark:border-slate-700 dark:bg-slate-950"
           />
           {body.trim() && (
             <Button type="submit" className="mt-1">
@@ -332,10 +399,12 @@ function Comments({
             <Avatar user={c.author} size="sm" />
             <div className="min-w-0 flex-1">
               <p className="text-xs text-slate-500">
-                <span className="font-semibold text-slate-700">{c.author.name}</span> ·{" "}
+                <span className="font-semibold text-slate-700 dark:text-slate-200">{c.author.name}</span> ·{" "}
                 {relativeTime(c.createdAt)}
               </p>
-              <p className="mt-0.5 whitespace-pre-wrap break-words text-sm text-slate-700">{c.body}</p>
+              <p className="mt-0.5 text-sm break-words whitespace-pre-wrap text-slate-700 dark:text-slate-300">
+                {c.body}
+              </p>
             </div>
           </li>
         ))}

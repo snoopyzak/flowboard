@@ -29,10 +29,10 @@ export function formatDue(date: string) {
 }
 
 export const LABEL_STYLES: Record<string, string> = {
-  bug: "bg-rose-100 text-rose-700",
-  feature: "bg-indigo-100 text-indigo-700",
-  design: "bg-fuchsia-100 text-fuchsia-700",
-  research: "bg-sky-100 text-sky-700",
-  urgent: "bg-amber-100 text-amber-800",
-  chore: "bg-slate-200 text-slate-700",
+  bug: "bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300",
+  feature: "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300",
+  design: "bg-fuchsia-100 text-fuchsia-700 dark:bg-fuchsia-500/20 dark:text-fuchsia-300",
+  research: "bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300",
+  urgent: "bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300",
+  chore: "bg-slate-200 text-slate-700 dark:bg-slate-600/40 dark:text-slate-300",
 };

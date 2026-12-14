@@ -43,7 +43,7 @@ function upsertCard(board: Board, card: Card, force = false): Board {
 function apply(board: Board, event: BoardEvent): Board {
   switch (event.type) {
     case "board.updated":
-      return { ...board, title: event.board.title, description: event.board.description };
+      return { ...board, ...event.board };
     case "column.upserted": {
       const exists = board.columns.some((c) => c.id === event.column.id);
       return {

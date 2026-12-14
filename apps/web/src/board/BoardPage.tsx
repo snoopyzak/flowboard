@@ -22,17 +22,13 @@ import {
   sortableKeyboardCoordinates,
 } from "@dnd-kit/sortable";
 import { generateKeyBetween } from "fractional-indexing";
-import { Activity as ActivityIcon, ChevronLeft, Plus, Search, Users, X } from "lucide-react";
-import {
-  LABELS,
-  type Activity,
-  type Board,
-  type Card,
-  type Column,
-  type Comment,
-  type ServerEnvelope,
-} from "@flowboard/shared";
-import { ApiError, api, errorMessage } from "../lib/api";
+import { Activity as ActivityIcon, ChevronLeft, Paintbrush, Plus, Search, Share2, X } from "lucide-react";
+import { LABELS } from "@flowboard/shared/constants";
+import type { Activity, Board, Card, Column, Comment, ServerEnvelope } from "@flowboard/shared";
+import { ApiError, api, clientId, errorMessage } from "../lib/api";
+import { celebrate } from "../lib/confetti";
+import { THEME_INFO, isDoneColumn } from "../lib/themes";
+import { EmojiChoices, ThemeSwatches } from "../components/ThemePicker";
 import { useAuth } from "../lib/auth";
 import { Header } from "../components/Header";
 import { AvatarStack } from "../components/Avatar";
@@ -44,7 +40,9 @@ import { BoardContext, useBoard as useContextBoard, type BoardCtx } from "./cont
 import { ColumnView } from "./ColumnView";
 import { CardFace } from "./CardTile";
 import { CardModal } from "./CardModal";
-import { MembersDialog } from "./MembersDialog";
+import { ShareDialog } from "./ShareDialog";
+import { GLASS } from "./ColumnView";
+import { LiveLayer, ReactionDock, useLiveLayer } from "./LiveLayer";
 import { ActivityPanel } from "./ActivityPanel";
 
 export function BoardPage() {
@@ -84,7 +82,7 @@ function BoardScreen({ boardId }: { boardId: string }) {
   const [{ board, presence }, dispatch] = useReducer(boardReducer, initialState);
   const [missing, setMissing] = useState(false);
   const [params, setParams] = useSearchParams();
-  const [showMembers, setShowMembers] = useState(false);
+  const [showShare, setShowShare] = useState(false);
   const [showActivity, setShowActivity] = useState(false);
   const [activity, setActivity] = useState<Activity[] | null>(null);
   const [query, setQuery] = useState("");
@@ -92,6 +90,20 @@ function BoardScreen({ boardId }: { boardId: string }) {
   const [mine, setMine] = useState(false);
   const [drag, setDrag] = useState<Drag | null>(null);
   const commentSubs = useRef(new Set<(c: Comment) => void>());
+  const live = useLiveLayer();
+  const mainRef = useRef<HTMLElement>(null);
+  const pointer = useRef<{ x: number; y: number } | null>(null); // our cursor, in board coordinates
+  const lastCursorSent = useRef(0);
+  const cursorPositions = useRef<Record<string, { x: number; y: number }>>({});
+
+  /** Confetti from a card's position on screen (after it has rendered there). */
+  const celebrateCard = useCallback((cardId: string) => {
+    requestAnimationFrame(() => {
+      const el = document.querySelector(`[data-card="${cardId}"]`);
+      const r = el?.getBoundingClientRect();
+      celebrate(r ? r.left + r.width / 2 : undefined, r ? r.top + r.height / 2 : undefined);
+    });
+  }, []);
 
   const reload = useCallback(async () => {
     try {
@@ -130,6 +142,32 @@ function BoardScreen({ boardId }: { boardId: string }) {
       case "member.upserted":
         if (e.member.id === me.id) void reload(); // our role changed
         break;
+      case "cursor":
+        if (e.x !== null && e.y !== null) cursorPositions.current[e.user.id] = { x: e.x, y: e.y };
+        else delete cursorPositions.current[e.user.id];
+        return live.moveCursor(e.user, e.x, e.y);
+      case "burst": {
+        const at = cursorPositions.current[e.user.id] ?? viewCenter();
+        return live.addBurst(e.emoji, at.x, at.y);
+      }
+      case "card.upserted": {
+        // Someone else finished a card: celebrate with them.
+        const before = board?.cards.find((c) => c.id === e.card.id);
+        const into = board?.columns.find((c) => c.id === e.card.columnId);
+        const from = board?.columns.find((c) => c.id === before?.columnId);
+        if (
+          env.clientId !== clientId &&
+          before &&
+          before.columnId !== e.card.columnId &&
+          e.card.version > before.version &&
+          into &&
+          isDoneColumn(into.title) &&
+          !(from && isDoneColumn(from.title))
+        ) {
+          celebrateCard(e.card.id);
+        }
+        break;
+      }
     }
     dispatch({ type: "event", event: e });
   };
@@ -142,6 +180,54 @@ function BoardScreen({ boardId }: { boardId: string }) {
       navigate("/");
     },
   });
+
+  function viewCenter() {
+    const m = mainRef.current;
+    return m
+      ? { x: m.scrollLeft + m.clientWidth / 2, y: m.scrollTop + m.clientHeight - 90 }
+      : { x: 400, y: 400 };
+  }
+
+  function toBoard(e: React.PointerEvent) {
+    const m = mainRef.current!;
+    const r = m.getBoundingClientRect();
+    return { x: e.clientX - r.left + m.scrollLeft, y: e.clientY - r.top + m.scrollTop };
+  }
+
+  function onPointerMove(e: React.PointerEvent) {
+    if (e.pointerType === "touch") return;
+    pointer.current = toBoard(e);
+    const now = Date.now();
+    if (now - lastCursorSent.current < 50) return;
+    lastCursorSent.current = now;
+    send({ type: "cursor", ...pointer.current });
+  }
+
+  function onPointerLeave() {
+    pointer.current = null;
+    send({ type: "cursor", x: null, y: null });
+  }
+
+  const sendBurst = useCallback(
+    (emoji: string) => {
+      const at = pointer.current ?? viewCenter();
+      live.addBurst(emoji, at.x, at.y);
+      send({ type: "burst", emoji });
+    },
+    [send, live.addBurst],
+  );
+
+  const toggleReaction = useCallback(
+    async (card: Card, emoji: string) => {
+      try {
+        const res = await api<{ card: Card }>("POST", `/api/cards/${card.id}/reactions`, { emoji });
+        dispatch({ type: "cardSaved", card: res.card });
+      } catch (err) {
+        toast(errorMessage(err));
+      }
+    },
+    [toast],
+  );
 
   const onComment = useCallback((fn: (c: Comment) => void) => {
     commentSubs.current.add(fn);
@@ -178,7 +264,9 @@ function BoardScreen({ boardId }: { boardId: string }) {
         <Header />
         <div className="flex flex-1 flex-col items-center justify-center gap-3 text-center">
           <p className="text-lg font-semibold">Board not found</p>
-          <p className="text-sm text-slate-500">It was deleted, or you don't have access to it.</p>
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            It was deleted, or you don't have access to it.
+          </p>
           <Link to="/" className="text-sm font-medium text-indigo-600">
             Back to your boards
           </Link>
@@ -277,6 +365,11 @@ function BoardScreen({ boardId }: { boardId: string }) {
     // Show the move immediately; the server's answer (a newer version) replaces it.
     const key = keyBetween(board.cards, beforeId, afterId);
     if (key) dispatch({ type: "cardMovedLocally", cardId: id, columnId: column, position: key });
+    const into = columns.find((c) => c.id === column);
+    const from = columns.find((c) => c.id === card.columnId);
+    if (column !== card.columnId && into && isDoneColumn(into.title) && !(from && isDoneColumn(from.title))) {
+      celebrateCard(id);
+    }
     try {
       const res = await api<{ card: Card }>("POST", `/api/cards/${id}/move`, {
         columnId: column,
@@ -299,19 +392,29 @@ function BoardScreen({ boardId }: { boardId: string }) {
     send,
     onComment,
     reload,
+    toggleReaction: (card, emoji) => void toggleReaction(card, emoji),
     openCard: (c) => setParams({ card: c.id }),
   };
 
   const dragged = drag?.type === "card" ? cardById.get(drag.id) : null;
   const draggedColumn = drag?.type === "column" ? columns.find((c) => c.id === drag.id) : null;
 
+  const base =
+    "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium transition backdrop-blur-md";
+  const off =
+    "bg-white/70 text-slate-700 ring-1 ring-white/60 hover:bg-white/90 dark:bg-slate-900/60 dark:text-slate-200 dark:ring-white/10 dark:hover:bg-slate-900/80";
+  const on =
+    "bg-indigo-600 text-white ring-1 ring-indigo-500 shadow-md shadow-indigo-900/20 hover:bg-indigo-500";
+  const pill = `${base} ${off}`;
+  const pillState = (active: boolean) => `${base} ${active ? on : off}`;
+
   return (
     <BoardContext.Provider value={ctx}>
-      <div className="flex h-full flex-col">
-        <Header>
+      <div className={`theme-bg ${THEME_INFO[board.theme].className} flex h-full flex-col`}>
+        <Header glass>
           <Link
             to="/"
-            className="rounded-md p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-900/5 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
             aria-label="All boards"
           >
             <ChevronLeft size={18} />
@@ -319,7 +422,7 @@ function BoardScreen({ boardId }: { boardId: string }) {
           <BoardTitle />
         </Header>
 
-        <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 bg-white px-4 py-2">
+        <div className="relative z-10 flex flex-wrap items-center gap-2 px-4 pt-3">
           <div className="relative">
             <Search
               size={14}
@@ -329,13 +432,13 @@ function BoardScreen({ boardId }: { boardId: string }) {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter cards"
-              className="w-48 rounded-lg border border-slate-200 py-1.5 pr-2 pl-8 text-sm outline-none focus:border-indigo-400"
+              className={`${pill} w-48 py-1.5 pr-2 pl-8 outline-none placeholder:text-slate-400 focus:ring-2 focus:ring-indigo-400`}
             />
           </div>
           <select
             value={label}
             onChange={(e) => setLabel(e.target.value)}
-            className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm capitalize"
+            className={`${pill} capitalize outline-none`}
             aria-label="Filter by label"
           >
             <option value="">All labels</option>
@@ -345,14 +448,7 @@ function BoardScreen({ boardId }: { boardId: string }) {
               </option>
             ))}
           </select>
-          <button
-            onClick={() => setMine(!mine)}
-            className={`rounded-lg px-2.5 py-1.5 text-sm font-medium ring-1 ${
-              mine
-                ? "bg-indigo-50 text-indigo-700 ring-indigo-200"
-                : "text-slate-600 ring-slate-200 hover:bg-slate-50"
-            }`}
-          >
+          <button onClick={() => setMine(!mine)} className={pillState(mine)}>
             Assigned to me
           </button>
           {filtering && (
@@ -362,41 +458,35 @@ function BoardScreen({ boardId }: { boardId: string }) {
                 setLabel("");
                 setMine(false);
               }}
-              className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-sm text-slate-500 hover:bg-slate-100"
+              className={pill}
             >
               <X size={14} /> Clear
             </button>
           )}
           <span className="flex-1" />
-          <StatusPill status={status} />
-          {presence.length > 0 && (
-            <div
-              className="flex items-center gap-2"
-              title={`Online: ${presence.map((p) => p.name).join(", ")}`}
-            >
-              <AvatarStack users={presence} max={5} />
-            </div>
-          )}
-          <button
-            onClick={() => setShowMembers(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
-          >
-            <Users size={14} /> {board.members.length}
-          </button>
-          <button
-            onClick={() => setShowActivity(!showActivity)}
-            className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium ring-1 ${
-              showActivity
-                ? "bg-indigo-50 text-indigo-700 ring-indigo-200"
-                : "text-slate-600 ring-slate-200 hover:bg-slate-50"
-            }`}
-          >
+          <span className={pill}>
+            <StatusPill status={status} />
+            {presence.length > 0 && (
+              <span className="ml-1" title={`Online: ${presence.map((p) => p.name).join(", ")}`}>
+                <AvatarStack users={presence} max={5} size="xs" />
+              </span>
+            )}
+          </span>
+          <button onClick={() => setShowActivity(!showActivity)} className={pillState(showActivity)}>
             <ActivityIcon size={14} /> Activity
+          </button>
+          <button onClick={() => setShowShare(true)} className={pillState(true)}>
+            <Share2 size={14} /> Share
           </button>
         </div>
 
         <div className="flex min-h-0 flex-1">
-          <main className="board-scroll flex min-w-0 flex-1 items-start gap-3 overflow-x-auto p-4">
+          <main
+            ref={mainRef}
+            onPointerMove={onPointerMove}
+            onPointerLeave={onPointerLeave}
+            className="board-scroll relative flex min-w-0 flex-1 items-start gap-3 overflow-x-auto p-4 pb-24"
+          >
             <DndContext
               sensors={sensors}
               collisionDetection={collision}
@@ -416,41 +506,52 @@ function BoardScreen({ boardId }: { boardId: string }) {
                   />
                 ))}
               </SortableContext>
-              <DragOverlay dropAnimation={{ duration: 150, easing: "ease-out" }}>
+              <DragOverlay dropAnimation={{ duration: 180, easing: "cubic-bezier(0.34, 1.56, 0.64, 1)" }}>
                 {dragged ? (
                   <div className="w-68">
                     <CardFace card={dragged} lifted />
                   </div>
                 ) : draggedColumn ? (
-                  <div className="w-72 rotate-1 rounded-xl bg-slate-100 p-3 shadow-xl ring-1 ring-indigo-200">
-                    <p className="text-sm font-semibold text-slate-700">{draggedColumn.title}</p>
+                  <div className={`w-72 rotate-1 rounded-2xl p-3 shadow-2xl ${GLASS}`}>
+                    <p className="font-display text-sm font-semibold">{draggedColumn.title}</p>
                   </div>
                 ) : null}
               </DragOverlay>
             </DndContext>
             {canEdit && <AddColumn afterId={columns.at(-1)?.id ?? null} />}
+            <LiveLayer cursors={live.cursors} bursts={live.bursts} />
           </main>
           {showActivity && <ActivityPanel activity={activity} onClose={() => setShowActivity(false)} />}
         </div>
+        <ReactionDock onSend={sendBurst} />
       </div>
       {openCard && <CardModal key={openCard.id} card={openCard} onClose={() => setParams({})} />}
-      {showMembers && <MembersDialog onClose={() => setShowMembers(false)} />}
+      {showShare && <ShareDialog onClose={() => setShowShare(false)} />}
     </BoardContext.Provider>
   );
 }
 
 function StatusPill({ status }: { status: SocketStatus }) {
   const s = {
-    live: { dot: "bg-emerald-500", text: "Live", cls: "text-emerald-700" },
+    live: { dot: "bg-emerald-500", text: "Live", cls: "text-emerald-700 dark:text-emerald-400" },
     connecting: { dot: "bg-slate-400 animate-pulse", text: "Connecting", cls: "text-slate-500" },
-    offline: { dot: "bg-amber-500 animate-pulse", text: "Reconnecting", cls: "text-amber-700" },
+    offline: {
+      dot: "bg-amber-500 animate-pulse",
+      text: "Reconnecting",
+      cls: "text-amber-700 dark:text-amber-400",
+    },
   }[status];
   return (
     <span
       className={`inline-flex items-center gap-1.5 text-xs font-medium ${s.cls}`}
       title="Real-time connection"
     >
-      <span className={`h-2 w-2 rounded-full ${s.dot}`} />
+      <span className="relative flex h-2 w-2">
+        {status === "live" && (
+          <span className="absolute inset-0 animate-ping rounded-full bg-emerald-400 opacity-60" />
+        )}
+        <span className={`relative h-2 w-2 rounded-full ${s.dot}`} />
+      </span>
       {s.text}
     </span>
   );
@@ -460,14 +561,20 @@ function BoardTitle() {
   const { board } = useContextBoard();
   const toast = useToast();
   const [value, setValue] = useState(board.title);
+  const [open, setOpen] = useState(false);
+  const pop = useRef<HTMLDivElement>(null);
   useEffect(() => setValue(board.title), [board.title]);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => !pop.current?.contains(e.target as Node) && setOpen(false);
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [open]);
   const isOwner = board.role === "owner";
 
-  async function save() {
-    const title = value.trim();
-    if (!title || title === board.title) return setValue(board.title);
+  async function update(changes: { title?: string; theme?: string; emoji?: string }) {
     try {
-      await api("PATCH", `/api/boards/${board.id}`, { title });
+      await api("PATCH", `/api/boards/${board.id}`, changes);
     } catch (err) {
       toast(errorMessage(err));
       setValue(board.title);
@@ -475,22 +582,47 @@ function BoardTitle() {
   }
 
   return (
-    <div className="flex min-w-0 items-center gap-2">
+    <div className="flex min-w-0 items-center gap-1">
+      <span className="text-xl">{board.emoji}</span>
       {isOwner ? (
         <input
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          onBlur={save}
+          onBlur={() => {
+            const title = value.trim();
+            if (!title || title === board.title) setValue(board.title);
+            else void update({ title });
+          }}
           onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
           maxLength={200}
-          className="field-sizing-content max-w-[40vw] min-w-24 rounded-md px-1.5 py-0.5 text-base font-semibold outline-none hover:bg-slate-100 focus:bg-white focus:ring-2 focus:ring-indigo-200"
+          className="field-sizing-content max-w-[40vw] min-w-24 rounded-lg bg-transparent px-1.5 py-0.5 font-display text-lg font-bold outline-none hover:bg-slate-900/5 focus:bg-white focus:ring-2 focus:ring-indigo-300 dark:hover:bg-white/10 dark:focus:bg-slate-900"
           aria-label="Board title"
         />
       ) : (
-        <h1 className="truncate px-1.5 text-base font-semibold">{board.title}</h1>
+        <h1 className="truncate px-1.5 font-display text-lg font-bold">{board.title}</h1>
+      )}
+      {isOwner && (
+        <div className="relative" ref={pop}>
+          <button
+            onClick={() => setOpen(!open)}
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-900/5 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
+            title="Background and icon"
+            aria-label="Change background and icon"
+          >
+            <Paintbrush size={16} />
+          </button>
+          {open && (
+            <div className="animate-pop absolute top-full left-0 z-40 mt-2 w-80 rounded-2xl bg-white p-4 shadow-2xl ring-1 ring-slate-200 dark:bg-slate-900 dark:ring-slate-700">
+              <p className="mb-2 text-xs font-semibold tracking-wide text-slate-500 uppercase">Background</p>
+              <ThemeSwatches value={board.theme} onChange={(theme) => void update({ theme })} />
+              <p className="mt-4 mb-2 text-xs font-semibold tracking-wide text-slate-500 uppercase">Icon</p>
+              <EmojiChoices value={board.emoji} onChange={(emoji) => void update({ emoji })} />
+            </div>
+          )}
+        </div>
       )}
       {board.role !== "owner" && (
-        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium capitalize text-slate-600">
+        <span className="rounded-full bg-slate-900/5 px-2 py-0.5 text-xs font-semibold text-slate-600 capitalize dark:bg-white/10 dark:text-slate-300">
           {board.role}
         </span>
       )}
@@ -520,14 +652,14 @@ function AddColumn({ afterId }: { afterId: string | null }) {
     return (
       <button
         onClick={() => setOpen(true)}
-        className="flex w-72 shrink-0 items-center gap-1.5 rounded-xl border-2 border-dashed border-slate-200 px-3 py-2.5 text-sm font-medium text-slate-500 hover:border-slate-300 hover:bg-white hover:text-slate-700"
+        className="flex w-72 shrink-0 items-center gap-1.5 rounded-2xl bg-white/30 px-4 py-3 text-sm font-semibold text-slate-800 ring-1 ring-white/50 backdrop-blur-md transition hover:bg-white/50 dark:bg-slate-900/30 dark:text-slate-100 dark:ring-white/10 dark:hover:bg-slate-900/50"
       >
         <Plus size={16} /> Add a list
       </button>
     );
   }
   return (
-    <form onSubmit={submit} className="w-72 shrink-0 rounded-xl bg-slate-100 p-2 ring-1 ring-slate-200">
+    <form onSubmit={submit} className={`w-72 shrink-0 rounded-2xl p-2 ${GLASS}`}>
       <input
         autoFocus
         value={title}
@@ -536,7 +668,7 @@ function AddColumn({ afterId }: { afterId: string | null }) {
         onKeyDown={(e) => e.key === "Escape" && setOpen(false)}
         onBlur={() => !title.trim() && setOpen(false)}
         placeholder="List name"
-        className="w-full rounded-lg border border-slate-200 px-2.5 py-1.5 text-sm outline-none focus:border-indigo-400"
+        className="w-full rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-sm outline-none focus:border-indigo-400 dark:border-slate-700 dark:bg-slate-800"
       />
       <div className="mt-1.5 flex gap-1">
         <button
@@ -548,7 +680,7 @@ function AddColumn({ afterId }: { afterId: string | null }) {
         <button
           type="button"
           onClick={() => setOpen(false)}
-          className="rounded-md px-2.5 py-1 text-sm text-slate-500 hover:bg-slate-200"
+          className="rounded-md px-2.5 py-1 text-sm text-slate-500 hover:bg-slate-900/5 dark:hover:bg-white/10"
         >
           Cancel
         </button>

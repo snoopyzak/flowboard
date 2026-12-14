@@ -13,6 +13,7 @@ export interface BoardCtx {
   /** Subscribe to live comments (used by the open card dialog). */
   onComment: (fn: (c: Comment) => void) => () => void;
   reload: () => Promise<void>;
+  toggleReaction: (card: Card, emoji: string) => void;
 }
 
 export const BoardContext = createContext<BoardCtx | null>(null);

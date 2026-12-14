@@ -14,6 +14,8 @@ const card = (id: string, position: string, version = 1, columnId = "c1"): Card 
   dueDate: null,
   version,
   commentCount: 0,
+  cover: null,
+  reactions: [],
   createdBy: "u",
   createdAt: "",
   updatedAt: "",
@@ -23,6 +25,8 @@ const board: Board = {
   id: "b",
   title: "Board",
   description: "",
+  theme: "aurora",
+  emoji: "📋",
   role: "owner",
   members: [],
   columns: [
@@ -82,7 +86,7 @@ describe("board state", () => {
           cardId: "y",
           body: "hi",
           createdAt: "",
-          author: { id: "u", email: "", name: "", color: "" },
+          author: { id: "u", email: "", name: "", color: "", guest: false },
         },
       },
     });
@@ -99,8 +103,28 @@ describe("board state", () => {
     expect(s.board!.cards).toHaveLength(3);
   });
 
+  it("applies theme changes", () => {
+    const s = boardReducer(loaded(), {
+      type: "event",
+      event: {
+        type: "board.updated",
+        board: { id: "b", title: "Trip", description: "", theme: "sunset", emoji: "🌴" },
+      },
+    });
+    expect(s.board).toMatchObject({ title: "Trip", theme: "sunset", emoji: "🌴" });
+  });
+
+  it("ignores ephemeral events", () => {
+    const before = loaded();
+    const s = boardReducer(before, {
+      type: "event",
+      event: { type: "cursor", user: { id: "u", name: "Ada", color: "#000" }, x: 1, y: 2 },
+    });
+    expect(s.board).toBe(before.board);
+  });
+
   it("tracks presence", () => {
-    const users = [{ id: "u", email: "", name: "Ada", color: "#000", editingCardId: "x" }];
+    const users = [{ id: "u", email: "", name: "Ada", color: "#000", guest: false, editingCardId: "x" }];
     const s = boardReducer(loaded(), { type: "event", event: { type: "presence", users } });
     expect(s.presence).toEqual(users);
   });
